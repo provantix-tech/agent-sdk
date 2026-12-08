@@ -94,7 +94,10 @@ export class AgentEmitter {
    *                                    the process runs in (AWS_REGION, GOOGLE_CLOUD_REGION, FLY_REGION, VERCEL_REGION),
    *                                    when one is set. Nothing finer than a country is kept. Stored as declared.
    */
-  constructor({ emitterId, tenantId, privateKeyPem, spoolDir = null, handleKey = null, maxBatchRecords = 200, spoolMaxBytes = undefined, seal = true, location = undefined }) {
+  // contentMode: what to keep of a tool's arguments and result, and of anything passed as `content` (also what an OpenTelemetry span's tool text becomes): 'excerpt' (the default,
+  // a redacted excerpt of up to 2 KB as readable text), 'hash' (the SHA-256 and byte length only, no text) or 'none' (nothing about the payload). Written on the record when it is not
+  // the default. See CONTENT_MODES.
+  constructor({ emitterId, tenantId, privateKeyPem, spoolDir = null, handleKey = null, maxBatchRecords = 200, spoolMaxBytes = undefined, seal = true, location = undefined, contentMode = 'excerpt' }) {
     if (!emitterId || !tenantId || !privateKeyPem) throw new TypeError('emitterId, tenantId and privateKeyPem required');
     this.emitterId = emitterId;
     this.tenantId = tenantId;
@@ -114,6 +117,7 @@ export class AgentEmitter {
       spool: spoolDir ? new Spool(spoolDir, spoolMaxBytes === undefined ? {} : { maxBytes: spoolMaxBytes }) : new MemorySpool(),
       maxBatchRecords,
       seal,
+      contentMode,
     });
     // Agent principals are non-human, so the gate keeps full records; context is a safety net
     // for human on-behalf-of windows if the app supplies them.

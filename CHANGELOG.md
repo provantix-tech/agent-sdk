@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+Backward-compatible additions: provider-project cost evidence, control attempt stages, and configurable tool-content retention. Existing emitters need no code change unless they use the new options.
+
+- **Provider projects.** `provider_project` is a standard cost tag, read from `provantix.provider.project` on OTLP spans/resources or supplied through `tags` on `buildAAR`. It splits Provantix's records against the provider's own project in reconciliation and is available in cost breakdowns and statements. Send only a project, workspace or key name/id, never a secret; credential-shaped values are refused before sealing.
+
+- **Control attempt stages.** `controlRef(control, { stage })` accepts `requested`, `blocked` or `executed`. A requested or blocked pointer, or a joined record whose outcome is failure, is an attempt rather than proof that a denied action ran. An absent stage keeps its original meaning (`executed`). `CONTROL_STAGES` is exported; invalid stages are refused. Destination confirmation still overrides an attempt classification in the hosted comparison.
+
+- **A setting for what to keep of tool arguments and results: `contentMode`.** `new AgentEmitter({ ..., contentMode })` takes `'excerpt'` (the default, and what every emitter did before: a redacted excerpt of up to 2 KB, as readable text), `'hash'` (no text: the SHA-256 and byte length of each in `ext.content_hashes`, the shape the hosted intake writes; the text is read in memory to count what the redaction would remove, which still drives the data classes, and to hash it, and is not kept) or `'none'` (nothing about the payload: no text, no hash, no counts). It applies to tool arguments, tool results and anything passed as `content`, and so to an OpenTelemetry span's tool text. When it is not the default the mode is written on the record as `redaction.content_mode`; a record without it was captured as an excerpt. A record sealed in `hash` or `none` mode still verifies and its export still verifies offline. `CONTENT_MODES` is exported. Existing emitters are unchanged. In `hash` and `none` mode the record view shows no excerpt and semantic search has no summary to index for those records.
+
 ## 0.4.1
 
 - **A first run with a `spoolDir` that does not exist yet no longer fails.** In 0.4.0 (and earlier versions that persisted the handle key), `new AgentEmitter({ spoolDir })` failed with `ENOENT` on `handle-key.bin.tmp` when the directory had not been created: the key was written before the spool created the directory. The directory is now created first. Nothing else changes.

@@ -1,14 +1,15 @@
-// Cost tags: reading what a source says about department, cost center, product, project, environment and anything else (PRO-63).
+// Cost tags: reading what a source says about department, cost center, product, project, environment, provider project and anything else (PRO-63).
 //
 // A source states tags in the span attributes (or in `ext.tags` through the SDK). What it said is kept in the record as evidence. What Provantix makes of it
 // (which value wins, whether it is on the organization's list) is worked out separately and can be corrected, so it is not part of the sealed record.
 //
 // Attribute names, first match wins for a dimension:
-//   provantix.cost.department | .cost_center | .product | .project | .environment     the five standard dimensions
+//   provantix.cost.department | .cost_center | .product | .project | .environment     cost allocation
+//   provantix.provider.project                                                       the provider's project/workspace/key id, never a secret
 //   provantix.tag.<key>                                                                 any other dimension, named by the sender
 //   deployment.environment.name, then deployment.environment                            the OpenTelemetry resource attribute, for `environment`
 //
-// Frameworks carry their own metadata on spans, and tags set there are read too, without any setup, when the key is one of the five standard names:
+// Frameworks carry their own metadata on spans, and tags set there are read too, without any setup, when the key is one of the six standard names:
 //   langsmith.metadata.<key>                       LangChain traces exported by LangSmith's OpenTelemetry support
 //   traceloop.association.properties.<key>         OpenLLMetry (Traceloop)
 //   metadata (a JSON object as text) or metadata.<key>   OpenInference instrumentors (LangChain, LlamaIndex and others)
@@ -30,7 +31,7 @@ export function expandMetadata(attrs) {
 
 // Limits keep a faulty source from bloating a record or creating thousands of dimensions. Anything over a limit is counted and shown, never dropped silently.
 
-export const STANDARD_TAG_DIMENSIONS = ['department', 'cost_center', 'product', 'project', 'environment'];
+export const STANDARD_TAG_DIMENSIONS = ['department', 'cost_center', 'product', 'project', 'environment', 'provider_project'];
 export const TAG_LIMITS = { maxKey: 40, maxValue: 100, maxPerRecord: 20, maxDimensions: 50 };
 
 /** A tag key as a dimension name: lower case, spaces and dashes of any kind become underscores, only letters, digits and _ . - kept. Null if nothing usable is left. */
@@ -47,6 +48,18 @@ export function sanitizeTagValue(v) {
   return s === '' ? null : s;
 }
 
+const PROVIDER_PROJECT_SECRET = [
+  /sk-[A-Za-z0-9_-]{16,}/, /AKIA[0-9A-Z]{16}/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /Bearer\s+[A-Za-z0-9._~+/-]{20,}/,
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./, /(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{6,}/i,
+];
+
+/** A provider project, workspace or key name/id is allowed; credential-shaped material is not. */
+export function assertProviderProject(v) {
+  if (v !== null && v !== undefined && PROVIDER_PROJECT_SECRET.some((re) => re.test(String(v)))) {
+    throw new TypeError('provider_project looks like a credential; send the project, workspace or key name/id, never the secret');
+  }
+}
+
 /**
  * The tags a span's attributes carry.
  * @param {Record<string, any>} attrs span attributes (resource attributes already merged under them)
@@ -57,8 +70,10 @@ export function tagsFromAttributes(attrs, extra = null) {
   const all = {};
   const put = (key, value) => {
     const k = sanitizeTagKey(key); const v = sanitizeTagValue(value);
+    if (k === 'provider_project') assertProviderProject(v);
     if (k && v !== null && !(k in all)) all[k] = v;
   };
+  put('provider_project', attrs?.['provantix.provider.project']);
   for (const d of STANDARD_TAG_DIMENSIONS) put(d, attrs?.[`provantix.cost.${d}`]);
   for (const prefix of METADATA_CARRIERS) for (const d of STANDARD_TAG_DIMENSIONS) put(d, attrs?.[`${prefix}${d}`]);
   for (const [name, value] of Object.entries(attrs ?? {})) if (name.startsWith('provantix.tag.')) put(name.slice('provantix.tag.'.length), value);
@@ -72,7 +87,7 @@ export function tagsFromAttributes(attrs, extra = null) {
 
 /**
  * The cost tags an imported trace or run carries (Langfuse, LangSmith): what the platform itself says, mapped to Provantix tags.
- * Read without any setup: a metadata key that is one of the five standard names (or provantix.cost.<name>, provantix.tag.<name>), and the platform's own environment.
+ * Read without any setup: a metadata key that is one of the six standard names (or provantix.cost.<name>, provantix.tag.<name>), and the platform's own environment.
  * Read only through the admin's mapping (an import job's `tagMap`):
  *   metadata    { sourceKey: tag }        a metadata key to a tag
  *   tagPrefixes { 'dept:': 'department' } a platform tag such as "dept:sales" to a tag, value after the prefix
@@ -82,7 +97,7 @@ export function tagsFromAttributes(attrs, extra = null) {
  */
 export function importedTags({ tags = [], metadata = null, fields = {} } = {}, map = {}) {
   const out = {};
-  const put = (k, v) => { const key = sanitizeTagKey(k); const val = sanitizeTagValue(v); if (key && val !== null && !(key in out)) out[key] = val; };
+  const put = (k, v) => { const key = sanitizeTagKey(k); const val = sanitizeTagValue(v); if (key === 'provider_project') assertProviderProject(val); if (key && val !== null && !(key in out)) out[key] = val; };
   const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
   for (const d of STANDARD_TAG_DIMENSIONS) { put(d, meta[d]); put(d, meta[`provantix.cost.${d}`]); }
   for (const [k, v] of Object.entries(meta)) if (k.startsWith('provantix.tag.')) put(k.slice('provantix.tag.'.length), v);
@@ -102,7 +117,7 @@ export function sourceTagsOf(body) {
   const t = b?.erasable?.ext?.value?.tags ?? b?.erasable?.ext?.tags ?? b?.ext?.tags ?? null;
   if (!t || typeof t !== 'object' || Array.isArray(t)) return { tags: {}, over: 0 };
   const out = {};
-  for (const [k, v] of Object.entries(t)) { const key = sanitizeTagKey(k); const val = sanitizeTagValue(v); if (key && val !== null && !(key in out)) out[key] = val; }
+  for (const [k, v] of Object.entries(t)) { const key = sanitizeTagKey(k); const val = sanitizeTagValue(v); if (key === 'provider_project') assertProviderProject(val); if (key && val !== null && !(key in out)) out[key] = val; }
   const over = Number(b?.erasable?.ext?.value?.tags_over_limit ?? b?.erasable?.ext?.tags_over_limit ?? 0) || 0;
   return { tags: out, over };
 }

@@ -209,7 +209,12 @@ emitter.collector.ingest(aarToSourceEvent(control.aar, emitter));
 
 // where the agent's own record can carry it, a pointer makes the join exact
 const action = buildAAR({ /* ... */ ext: { control_ref: controlRef(control.control) } });
+
+// For a record of an attempt rather than an action that ran:
+const blocked = controlRef(control.control, { stage: 'blocked' }); // or 'requested'; 'executed' is explicit
 ```
+
+A pointer's optional `stage` is `requested`, `blocked` or `executed`; absent keeps the original meaning, `executed`. A requested or blocked record, or one with a failed outcome, is reported as an attempt rather than proof that a denied action ran. A destination system's own confirmation overrides that attempt classification.
 
 The verdict is one of `allow`, `ask`, `deny` or `steer` (map your tool's words onto these: block is deny, require approval is ask). The enforcer and the policy are required, because a verdict nobody can trace to a rule is not evidence. Anything that looks like a credential, and any field the contract does not name (a raw prompt, a tool's full arguments), is refused. A verdict is the enforcement tool's own statement: it is not proof the control worked, and a denied action with no record is "no record seen", not "it did not happen".
 

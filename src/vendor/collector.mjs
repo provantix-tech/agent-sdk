@@ -3,11 +3,23 @@
 // seals records with commitments, and ships signed batches through a durable spool.
 // Spec: plan/03-architecture.md section 1.1 and 3; plan/02-data-model.md sections 2, 6.
 
+import { createHash } from 'node:crypto';
 import { classify, CLASS } from './gate.mjs';
 import { makeHandle } from './handles.mjs';
 import { redact, redactDeep, REDACTION_PROFILE_ID, SUMMARY_MAX_CHARS, dataClassesFromCounts } from './redact.mjs';
 import { buildBatch } from './batch.mjs';
 import { sealRecord } from './aar.mjs';
+
+/**
+ * What the collector keeps of a tool's arguments and result, or of anything passed as `content` (PRO-102):
+ *   excerpt  a redacted excerpt of up to 2 KB, as readable text in input_summary and output_summary (the default, and the only behaviour before this setting existed)
+ *   hash     no text: the SHA-256 and byte length of each in ext.content_hashes, the shape the hosted intake writes. The text is read in memory to count what redaction
+ *            would remove, which still drives the data classes, and to hash it; none of it is kept.
+ *   none     nothing about the payload: no text, no hash, no counts. Data classes come only from what the emitter declares.
+ * The mode is written on the record (fields.redaction.content_mode) whenever it is not the default, so an auditor can see how each record was captured. A record without it was
+ * captured as an excerpt.
+ */
+export const CONTENT_MODES = Object.freeze(['excerpt', 'hash', 'none']);
 
 const REQUIRED = ['tenant_id', 'observed_at', 'connector_instance', 'source_event_id', 'principal_kind', 'record_type'];
 
@@ -20,9 +32,12 @@ export class Collector {
    * @param {import('./spool.mjs').Spool} opts.spool
    * @param {number} [opts.maxBatchRecords=500]
    * @param {() => Date} [opts.clock]
+   * @param {'excerpt'|'hash'|'none'} [opts.contentMode='excerpt'] what to keep of tool arguments, tool results and `content` (see CONTENT_MODES)
    * @param {boolean} [opts.seal=true] sign the hash of every record in each batch (the batch seal), so an auditor can check the emitter itself vouched for each record. Turn off only to match an older platform.
    */
-  constructor({ collectorId, privateKeyPem, handleKey, spool, maxBatchRecords = 500, clock = () => new Date(), seal = true }) {
+  constructor({ collectorId, privateKeyPem, handleKey, spool, maxBatchRecords = 500, clock = () => new Date(), seal = true, contentMode = 'excerpt' }) {
+    if (!CONTENT_MODES.includes(contentMode)) throw new TypeError(`contentMode must be one of ${CONTENT_MODES.join(', ')}`);
+    this.contentMode = contentMode;
     this.collectorId = collectorId;
     this.privateKeyPem = privateKeyPem;
     this.handleKey = handleKey;
@@ -88,9 +103,28 @@ export class Collector {
     const hint = ev.agent_hint ?? {};
     const principal = this.#principalValue(ev);
     // P3: stored content is a redacted, truncated excerpt (2 KB), never the full payload.
-    const contentIn = redact(ev.content?.input_text ?? null, { maxLength: SUMMARY_MAX_CHARS });
-    const contentOut = redact(ev.content?.output_text ?? null, { maxLength: SUMMARY_MAX_CHARS });
+    const mode = this.contentMode;
+    const rawIn = ev.content?.input_text ?? null;
+    const rawOut = ev.content?.output_text ?? null;
+    const contentHashes = {};
+    let contentIn; let contentOut;
+    if (mode === 'excerpt') {
+      contentIn = redact(rawIn, { maxLength: SUMMARY_MAX_CHARS });
+      contentOut = redact(rawOut, { maxLength: SUMMARY_MAX_CHARS });
+    } else if (mode === 'hash') {
+      // the text is read here only to count what redaction removes and to hash it: the text itself is not kept
+      const a = redact(rawIn); const b = redact(rawOut);
+      contentIn = { text: null, counts: a.counts, truncated: false };
+      contentOut = { text: null, counts: b.counts, truncated: false };
+      for (const [key, raw] of [['input_text', rawIn], ['output_text', rawOut]]) {
+        if (typeof raw === 'string' && raw.length > 0) contentHashes[key] = { sha256: createHash('sha256').update(raw, 'utf8').digest('hex'), bytes: Buffer.byteLength(raw, 'utf8') };
+      }
+    } else {
+      contentIn = { text: null, counts: {}, truncated: false };
+      contentOut = { text: null, counts: {}, truncated: false };
+    }
     const ext = redactDeep(ev.ext ?? null);
+    const extValue = Object.keys(contentHashes).length ? { ...(ext.value ?? {}), content_hashes: contentHashes } : ext.value;
     // P3: data classes are derived from redaction hits and merged with emitter-declared
     // classes; the derivation is deterministic (redact.mjs RULE_TO_DATA_CLASS).
     const derivedClasses = dataClassesFromCounts(mergeCounts(contentIn.counts, contentOut.counts, ext.counts));
@@ -148,6 +182,7 @@ export class Collector {
         profile: REDACTION_PROFILE_ID,
         counts: mergeCounts(contentIn.counts, contentOut.counts, ext.counts),
         ...(contentTruncated ? { truncated: true } : {}),
+        ...(mode !== 'excerpt' ? { content_mode: mode } : {}),
       },
     };
 
@@ -157,7 +192,7 @@ export class Collector {
       input_summary: contentIn.text,
       output_summary: contentOut.text,
       attribution_evidence: null,
-      ext: ext.value,
+      ext: extValue,
       user_agent: hint.user_agent ?? null,
       // E1: human approval for a sensitive action. The approver becomes a keyed handle — the
       // raw identifier never leaves the customer's boundary.

@@ -24,6 +24,7 @@ import { buildAAR } from './aar.mjs';
 
 export const CONTROL_VERSION = 1;
 export const CONTROL_VERDICTS = Object.freeze(['allow', 'ask', 'deny', 'steer']);
+export const CONTROL_STAGES = Object.freeze(['requested', 'blocked', 'executed']);
 export const CONTROL_LIMITS = Object.freeze({ text: 500, ref: 300 });
 
 const SECRET_LIKE = [
@@ -89,5 +90,8 @@ export function buildControlDecisionAAR(a) {
   return { aar, control };
 }
 
-/** The pointer an action's own record can carry so the control decision joins to it exactly: `ext: { control_ref: controlRef(control) }`. */
-export const controlRef = (control) => ({ control_id: control.control_id, action_id: control.action_id ?? null });
+/** The pointer an action's own record carries. Stage marks a requested/blocked attempt or an executed action; absent keeps the original meaning. */
+export function controlRef(control, { stage } = {}) {
+  if (stage !== undefined && !CONTROL_STAGES.includes(stage)) throw new TypeError(`stage must be one of ${CONTROL_STAGES.join(', ')}`);
+  return { control_id: control.control_id, action_id: control.action_id ?? null, ...(stage === undefined ? {} : { stage }) };
+}

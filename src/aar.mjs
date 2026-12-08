@@ -4,6 +4,7 @@
 // conforming control plane.
 
 import { normaliseConfiguration } from './vendor/configuration.mjs';
+import { assertProviderProject } from './vendor/tags.mjs';
 
 export const PROFILE_VERSION = '1.0';
 
@@ -83,6 +84,7 @@ export function buildAAR(a) {
   if (!a.tenantId) throw new TypeError('tenantId required');
   if (!a.emitterId) throw new TypeError('emitterId required');
   if (!a.system) throw new TypeError('system required');
+  assertProviderProject(a.tags?.provider_project ?? a.ext?.tags?.provider_project);
   const action = a.action ?? {};
   if (!action.type) throw new TypeError('action.type required');
   warnOnRunIdTargetSystem(action);
@@ -154,7 +156,7 @@ export function buildAAR(a) {
     quality: a.quality
       ? { outcome: a.quality.outcome ?? 'unknown', error_class: a.quality.errorClass ?? null, human_override: a.quality.humanOverride ?? null }
       : null,
-    // Cost tags (PRO-63): what this source says about department, cost center, product, project, environment or anything else. Kept in the record as stated; the platform
+    // Cost tags (PRO-63): what this source says about department, cost center, product, project, environment, provider_project or anything else. Kept in the record as stated; the platform
     // cleans the names and values and works out what it makes of them apart from the record.
     ext: extOf(a),
   };
@@ -176,6 +178,7 @@ function extOf(a) {
 export function validateAAR(aar) {
   const problems = [];
   if (!aar || typeof aar !== 'object') return ['record is not an object'];
+  try { assertProviderProject(aar.ext?.tags?.provider_project); } catch (e) { problems.push(e.message); }
   if (aar.profile_version !== PROFILE_VERSION) problems.push(`profile_version must be "${PROFILE_VERSION}"`);
   if (!aar.observed_at || Number.isNaN(Date.parse(aar.observed_at))) problems.push('observed_at must be an ISO timestamp');
   if (!aar.source?.system) problems.push('source.system required');
