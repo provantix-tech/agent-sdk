@@ -68,8 +68,8 @@ function warnOnRunIdTargetSystem(action) {
  * @param {object[]} [a.configuration] [{ flag, variant, provider? }]: the feature flags this step ran under and the variant each served (at most ten)
  * @param {object} [a.onBehalfOf]      [{ kind, id, idp }]  (human ids become handles at the boundary)
  * @param {object} [a.authorization]   { approval_id, approver, policy_id, ticket, approved_at, binding } — binding (optional):
- *                                      { target_system, target_entity_id, action_type, max_amount_minor, currency, expires_at, policy_version }
- *                                      says what the approval covers —
+ *                                      { target_system, target_entity_id, action_type, max_amount_minor, currency, expires_at, policy_version, max_uses }
+ *                                      says what the approval covers (max_uses: how many actions it may cover, a whole number from 1 up) —
  *                                      human approval for a sensitive action; approver becomes
  *                                      a handle at the boundary (Epic E)
  * @param {object} [a.model]           { provider, modelId, modelVersion, tokensIn, tokensOut, latencyMs, tokensCacheRead, tokensCacheWrite, tokensReasoning, serviceTier, usageBasis }
@@ -168,6 +168,13 @@ export function buildAAR(a) {
  */
 function extOf(a) {
   const ext = { ...(a.ext ?? {}) };
+  // PRO-129: a test, replay, mock or simulated run says so, inside the sealed record. Left out, the record is operational, as it always was.
+  const kind = a.evidenceKind ?? a.evidence_kind ?? ext.evidence_kind;
+  if (kind !== undefined && kind !== null) {
+    const k = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+    if (!['operational', 'test', 'replay', 'mock', 'simulated'].includes(k)) throw new Error('evidenceKind must be one of operational, test, replay, mock, simulated');
+    if (k === 'operational') delete ext.evidence_kind; else ext.evidence_kind = k;
+  }
   if (a.tags && typeof a.tags === 'object' && Object.keys(a.tags).length) ext.tags = { ...a.tags };
   const configuration = normaliseConfiguration(a.configuration);
   if (configuration.length) ext.configuration = configuration;

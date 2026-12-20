@@ -350,8 +350,10 @@ export function bindingOf(b) {
     policy_version: b.policy_version ?? null,
   };
   // PRO-37: an approval for an exact production change. All optional and left out when not stated, so older approvals are sealed exactly as before.
-  const extra = { environment: textOrNull(b.environment), resource: textOrNull(b.resource), operation: textOrNull(b.operation), change_digest: textOrNull(b.change_digest)?.toLowerCase() ?? null, risk_ref: textOrNull(b.risk_ref), break_glass: b.break_glass === true ? true : null };
+  // PRO-129: how many actions the approval may cover. A whole number from 1 up; anything else is left out, so the approval states no limit.
+  const extra = { environment: textOrNull(b.environment), resource: textOrNull(b.resource), operation: textOrNull(b.operation), change_digest: textOrNull(b.change_digest)?.toLowerCase() ?? null, risk_ref: textOrNull(b.risk_ref), break_glass: b.break_glass === true ? true : null, max_uses: positiveIntOrNull(b.max_uses) };
   for (const [k, v] of Object.entries(extra)) if (v !== null) out[k] = v;
   return Object.values(out).some((v) => v !== null) ? out : null;
 }
 const textOrNull = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const positiveIntOrNull = (v) => (v !== null && v !== undefined && v !== '' && Number.isSafeInteger(Number(v)) && Number(v) >= 1 ? Number(v) : null);

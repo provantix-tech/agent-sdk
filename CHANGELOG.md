@@ -1,6 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+Backward-compatible additions: an evidence label for test, replay, mock and simulated records, and a use limit on an approval. This release also carries everything in 0.5.0, which was prepared in the public repository but never published to npm, so the last version on npm before this one is 0.4.1. Existing emitters need no code change.
+
+- **Evidence kind.** `buildAAR({ evidenceKind })` takes `test`, `replay`, `mock`, `simulated` or `operational` and writes it as `ext.evidence_kind`, inside the sealed record. A record that states none is operational, as before. The hosted service keeps a test, replay, mock or simulated record apart from real activity (it is not counted in reach, cost, coverage or findings) and refuses any other word. An unknown word throws here. Existing emitters need no code change.
+
+- **Approval use limit.** An approval's `binding` accepts `max_uses`, how many actions it may cover (a whole number from 1 up; anything else is left out). An approval for an exact production change covers one action by default on the hosted service, for approvals first seen from 17 December 2026; state `max_uses` for a batch approval. Existing emitters need no code change.
+- The tests that compare the SDK with the platform (the hosted intake, the location rules and the refund scenario) skip when the Provantix monorepo is not beside the SDK, so `npm test` passes on the SDK on its own. Nothing under `src/` changes.
+
 ## 0.5.0
+
+Never published to npm on its own: its changes ship in 0.6.0.
 
 Backward-compatible additions: provider-project cost evidence, control attempt stages, and configurable tool-content retention. Existing emitters need no code change unless they use the new options.
 
