@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1
+
+Backward-compatible additions from the first outside integration. Existing emitters need no code change.
+
+- **Batch receipt.** `emitter.receipt(baseUrl, batchSeq)` asks the platform whether a batch the emitter shipped was stored, signing the request with the emitter's own key: no admin token. It resolves the batch's bookkeeping (records accepted and rejected, the digest the platform holds, the seal key and time, any refusal recorded for that sequence, the highest sequence stored), or `null` when no such batch is stored, and throws on any other failure. It never returns a record or any content. The platform side (`GET /v1/batches/<emitter>/<seq>/receipt`) is live; a request signed more than five minutes from the server's clock is refused.
+- **Task on a control decision.** `buildControlDecisionAAR({ taskId })` records the task the decision was made for, as `task_id` in the sealed decision, so decisions and the paired action can be grouped by task. It is optional, limited like the other references, refused if it looks like a credential, and takes no part in the join, which stays the action id.
+- The action type of a control decision is still `unknown` (it is not an action on a target) and the operation is still `control_decision`; the product now shows these records as "control decision" in the record detail.
+
 ## 0.6.0
 
 Backward-compatible additions: an evidence label for test, replay, mock and simulated records, and a use limit on an approval. This release also carries everything in 0.5.0, which was prepared in the public repository but never published to npm, so the last version on npm before this one is 0.4.1. Existing emitters need no code change.

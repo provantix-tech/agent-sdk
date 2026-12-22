@@ -8,7 +8,7 @@
 //   const control = buildControlDecisionAAR({
 //     tenantId, emitterId, system: 'agent-gateway', agent: { vendor: 'acme', vendorAgentId: 'sre-agent' },
 //     enforcer: { name: 'agent-gateway', version: '2.1' }, verdict: 'deny', policy: { id: 'prod-changes', version: '7' },
-//     reason: 'exposes a bucket to the internet', actionId: 'act_7',
+//     reason: 'exposes a bucket to the internet', actionId: 'act_7', taskId: 'INC-4821',
 //     proposed: { targetSystem: 'payments-prod', toolName: 'open_firewall' }, correlation: { traceId },
 //   });
 //   emitter.collector.ingest(aarToSourceEvent(control.aar, emitter));
@@ -33,7 +33,7 @@ const SECRET_LIKE = [
 ];
 const ENVELOPE = ['tenantId', 'emitterId', 'system', 'agent', 'correlation', 'observedAt', 'eventId', 'onBehalfOf', 'vantage', 'targetSystem'];
 const ALLOWED = {
-  top: ['controlId', 'enforcer', 'verdict', 'policy', 'reason', 'riskRef', 'approvalRef', 'decidedAt', 'actionId', 'proposed'],
+  top: ['controlId', 'enforcer', 'verdict', 'policy', 'reason', 'riskRef', 'approvalRef', 'decidedAt', 'actionId', 'taskId', 'proposed'],
   enforcer: ['name', 'version'], policy: ['id', 'version'], proposed: ['actionType', 'targetSystem', 'targetEntityId', 'toolName', 'summary'],
 };
 
@@ -79,6 +79,8 @@ export function buildControlDecisionAAR(a) {
   put(control, 'approval_ref', text(a.approvalRef, CONTROL_LIMITS.ref, 'approvalRef'));
   put(control, 'decided_at', a.decidedAt ? new Date(a.decidedAt).toISOString() : null);
   put(control, 'action_id', text(a.actionId, CONTROL_LIMITS.ref, 'actionId'));
+  // The task the decision was made for, as the decision record (decision.mjs) names it, so decisions and the paired action can be grouped by task. Kept in the sealed decision; it takes no part in the join.
+  put(control, 'task_id', text(a.taskId, CONTROL_LIMITS.ref, 'taskId'));
   if (proposed && Object.keys(proposed).length) control.proposed = proposed;
   const aar = buildAAR({
     tenantId: a.tenantId, emitterId: a.emitterId, system: a.system, agent: a.agent, correlation: a.correlation, onBehalfOf: a.onBehalfOf,

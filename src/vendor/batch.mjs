@@ -104,6 +104,36 @@ export function verifyBatchSignature(envelope, publicKeyPem) {
   }
 }
 
+// ---- the batch receipt request ----
+// An emitter can ask whether a batch it shipped was stored, with the same key it ships with and nothing else: no admin token. The request is a GET that names the
+// emitter and the batch sequence and carries two headers, the time it was signed and an ECDSA P-256 signature over the canonical statement below. The answer is the
+// batch's own bookkeeping (counts, digest, seal, refusals), never a record or any content. A request signed more than five minutes away from the server's clock is refused.
+export const RECEIPT_HEADER_AT = 'x-provantix-signed-at';
+export const RECEIPT_HEADER_SIGNATURE = 'x-provantix-signature';
+export const RECEIPT_MAX_SKEW_MS = 5 * 60 * 1000;
+const receiptStatement = (collectorId, batchSeq, signedAt) => canonicalize({ purpose: 'batch_receipt', collector_id: collectorId, batch_seq: batchSeq, signed_at: signedAt });
+
+/** The two headers an emitter sends with GET /v1/batches/<collector_id>/<batch_seq>/receipt. */
+export function signReceiptRequest({ collectorId, batchSeq, signedAt = new Date().toISOString() }, privateKeyPem) {
+  const signature = sign('sha256', Buffer.from(receiptStatement(collectorId, batchSeq, signedAt), 'utf8'), privateKeyPem).toString('base64');
+  return { [RECEIPT_HEADER_AT]: signedAt, [RECEIPT_HEADER_SIGNATURE]: signature };
+}
+
+/** Never throws. `ok` is true only for a fresh request signed by this key for exactly this emitter and sequence. */
+export function verifyReceiptRequest({ collectorId, batchSeq, headers }, publicKeyPem, now = new Date()) {
+  try {
+    const signedAt = headers?.[RECEIPT_HEADER_AT];
+    const signature = headers?.[RECEIPT_HEADER_SIGNATURE];
+    if (typeof signedAt !== 'string' || typeof signature !== 'string') return { ok: false, reason: 'missing' };
+    const t = Date.parse(signedAt);
+    if (Number.isNaN(t) || Math.abs(now.getTime() - t) > RECEIPT_MAX_SKEW_MS) return { ok: false, reason: 'stale' };
+    const valid = verify('sha256', Buffer.from(receiptStatement(collectorId, batchSeq, signedAt), 'utf8'), publicKeyPem, Buffer.from(signature, 'base64'));
+    return valid ? { ok: true } : { ok: false, reason: 'bad_signature' };
+  } catch {
+    return { ok: false, reason: 'bad_signature' };
+  }
+}
+
 /**
  * Strictly validate a bring-your-own collector public key (round-2 review H3: customers can
  * register an emitter with a key the control plane never saw privately).

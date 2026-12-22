@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Collector } from './vendor/collector.mjs';
 import { Spool } from './vendor/spool.mjs';
-import { generateCollectorKeys } from './vendor/batch.mjs';
+import { generateCollectorKeys, signReceiptRequest } from './vendor/batch.mjs';
 import { newHandleKey } from './vendor/handles.mjs';
 import { validateAAR } from './aar.mjs';
 import { otelGenAiToAAR } from './otel.mjs';
@@ -70,6 +70,9 @@ function resolveHandleKey({ spoolDir, handleKey }) {
 }
 
 export class AgentEmitter {
+  // The signing key, kept to sign a batch receipt request (the collector inside holds the same key for batches).
+  #receiptKey;
+
   /**
    * @param {object} opts
    * @param {string} opts.emitterId       from POST /api/emitters (emi_…)
@@ -101,6 +104,7 @@ export class AgentEmitter {
     if (!emitterId || !tenantId || !privateKeyPem) throw new TypeError('emitterId, tenantId and privateKeyPem required');
     this.emitterId = emitterId;
     this.tenantId = tenantId;
+    this.#receiptKey = privateKeyPem;
     this.connectorInstance = `otel:${emitterId}`;
     this.location = location === undefined ? locationFromEnv() : sanitizeLocation(location);
     if (!spoolDir) {
@@ -157,6 +161,24 @@ export class AgentEmitter {
 
   explain() {
     return this.collector.explain();
+  }
+
+  /**
+   * Ask the platform whether a batch this emitter shipped was stored, with this emitter's own key and no admin token. Resolves the batch's bookkeeping: how many records were
+   * accepted and rejected, the digest the platform holds (compare it with the batch's own), whether it carried a seal, and any refusal recorded for that sequence. It never returns
+   * a record or any content. A 404 means the platform has no stored batch with that sequence; any other failure throws.
+   * @param {string} baseUrl
+   * @param {number} batchSeq  the `batch_seq` of a shipped batch (each `flushAndDrain` result lists them)
+   * @returns {Promise<object|null>} the receipt, or null when no such batch is stored
+   */
+  async receipt(baseUrl, batchSeq, { fetchImpl = fetch } = {}) {
+    if (!Number.isInteger(batchSeq) || batchSeq < 1) throw new TypeError('batchSeq must be a positive integer');
+    const headers = signReceiptRequest({ collectorId: this.emitterId, batchSeq }, this.#receiptKey);
+    const res = await fetchImpl(`${String(baseUrl).replace(/\/+$/, '')}/v1/batches/${encodeURIComponent(this.emitterId)}/${batchSeq}/receipt`, { headers });
+    if (res.status === 404) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`receipt failed: ${res.status}: ${data?.error ?? res.statusText}`);
+    return data;
   }
 
   /** Flush, then ship every spooled batch in order. Throws on transport failure. */
