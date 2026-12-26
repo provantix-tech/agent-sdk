@@ -218,6 +218,37 @@ A pointer's optional `stage` is `requested`, `blocked` or `executed`; absent kee
 
 The verdict is one of `allow`, `ask`, `deny` or `steer` (map your tool's words onto these: block is deny, require approval is ask). The enforcer and the policy are required, because a verdict nobody can trace to a rule is not evidence. Anything that looks like a credential, and any field the contract does not name (a raw prompt, a tool's full arguments), is refused. A verdict is the enforcement tool's own statement: it is not proof the control worked, and a denied action with no record is "no record seen", not "it did not happen".
 
+## Decision context: what the model was shown (0.7.0)
+
+In a dispute the question after "what did the agent do?" is "what had it been shown?". This option keeps that for actions that change something. It is off unless you turn it on.
+
+```js
+import { AgentEmitter, buildAAR, newContextKey, FileContextStore } from '@provantix/agent-sdk';
+
+const key = newContextKey();               // 32 bytes: keep it with your other secrets
+const emitter = new AgentEmitter({ /* ... */ decisionContext: { key, store: new FileContextStore('./context') } });
+
+const { context } = await emitter.emitWithContext(
+  buildAAR({ /* ... */ action: { type: 'send', targetSystem: 'mail' } }),
+  [
+    { from: 'system', text: systemPrompt },
+    { from: 'user', text: question },
+    { from: 'document', name: 'invoice-771.pdf', text: invoiceText },
+    { from: 'model_output', text: modelReply },
+  ],
+);
+```
+
+`from` is one of `system`, `user`, `assistant`, `tool_result`, `document` or `model_output`.
+
+- **Stays with you:** the text and the key. The text is encrypted (AES-256-GCM) and written to your storage. `FileContextStore` writes files; any object with async `put(ref, bytes)`, `get(ref)` and `delete(ref)` works.
+- **Goes to Provantix, sealed with the action's record:** the SHA-256 and size of the encrypted copy, and for each part who it came from, its name and its length. Names leave your side, so put no content in them.
+- **Not redacted:** the saved copy is what you passed, so that it shows what the model was shown.
+- **Erasing:** `await emitter.eraseContext(context.ref, { system: 'mail', reason: 'erasure request' })` deletes the copy and records that it was deleted. The record and its export still verify.
+- **Checking:** `node node_modules/@provantix/agent-sdk/src/check-context.mjs <export directory> <directory of saved copies> --key-file <file>`. Run the export verifier too: this checks the copies, not that the export is complete or signed.
+
+What it shows: what your code passed, unchanged since. It does not show that the model used it, that it was true, or that your code passed everything. Lose the key and the copies cannot be read.
+
 ## Evidence is never rewritten
 
 No UPDATE or DELETE on `records`, `batches` or any chain table — not to fix a name, not to

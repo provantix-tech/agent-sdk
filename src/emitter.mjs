@@ -15,7 +15,9 @@ import { Collector } from './vendor/collector.mjs';
 import { Spool } from './vendor/spool.mjs';
 import { generateCollectorKeys, signReceiptRequest } from './vendor/batch.mjs';
 import { newHandleKey } from './vendor/handles.mjs';
-import { validateAAR } from './aar.mjs';
+import { createHash } from 'node:crypto';
+import { buildAAR, validateAAR } from './aar.mjs';
+import { CONTEXT_LIMITS, CONTEXT_VERSION, changesSomething, parseContextKey, sealContext } from './context.mjs';
 import { otelGenAiToAAR } from './otel.mjs';
 import { sanitizeLocation, locationFromEnv } from './location.mjs';
 
@@ -73,6 +75,9 @@ export class AgentEmitter {
   // The signing key, kept to sign a batch receipt request (the collector inside holds the same key for batches).
   #receiptKey;
 
+  // PRO-172: the customer's key and storage for decision context. Null when the option is off, which is the default.
+  #context = null;
+
   /**
    * @param {object} opts
    * @param {string} opts.emitterId       from POST /api/emitters (emi_…)
@@ -100,8 +105,14 @@ export class AgentEmitter {
   // contentMode: what to keep of a tool's arguments and result, and of anything passed as `content` (also what an OpenTelemetry span's tool text becomes): 'excerpt' (the default,
   // a redacted excerpt of up to 2 KB as readable text), 'hash' (the SHA-256 and byte length only, no text) or 'none' (nothing about the payload). Written on the record when it is not
   // the default. See CONTENT_MODES.
-  constructor({ emitterId, tenantId, privateKeyPem, spoolDir = null, handleKey = null, maxBatchRecords = 200, spoolMaxBytes = undefined, seal = true, location = undefined, contentMode = 'excerpt' }) {
+  // decisionContext: { key, store } turns on keeping what the model was shown for actions that change something (see context.mjs). Off by default.
+  constructor({ emitterId, tenantId, privateKeyPem, spoolDir = null, handleKey = null, maxBatchRecords = 200, spoolMaxBytes = undefined, seal = true, location = undefined, contentMode = 'excerpt', decisionContext = null }) {
     if (!emitterId || !tenantId || !privateKeyPem) throw new TypeError('emitterId, tenantId and privateKeyPem required');
+    if (decisionContext) {
+      const { key, store } = decisionContext;
+      if (!store || ['put', 'get', 'delete'].some((m) => typeof store[m] !== 'function')) throw new TypeError('decisionContext.store needs put, get and delete');
+      this.#context = { key: parseContextKey(key), store };
+    }
     this.emitterId = emitterId;
     this.tenantId = tenantId;
     this.#receiptKey = privateKeyPem;
@@ -141,6 +152,51 @@ export class AgentEmitter {
     const problems = validateAAR(aar);
     if (problems.length) throw new TypeError(`invalid AAR: ${problems.join('; ')}`);
     return this.collector.ingest(aarToSourceEvent(aar, this));
+  }
+
+  /**
+   * Emit an action together with what the model was shown when it decided on it. With `decisionContext` off, or for an action that only reads,
+   * the record is emitted as emitAAR would emit it and nothing is saved. The action is recorded even when saving the copy fails, and the
+   * record then says the context was not kept.
+   * @param {object} aar
+   * @param {{ from: string, name?: string, text: string }[]} parts
+   * @returns {Promise<{ decision: object, context: { status: 'kept'|'not_kept'|'off'|'not_a_change', ref?: string, sha256?: string, reason?: string, error?: string } }>}
+   */
+  async emitWithContext(aar, parts) {
+    const problems = validateAAR(aar);
+    if (problems.length) throw new TypeError(`invalid AAR: ${problems.join('; ')}`);
+    if (!this.#context) return { decision: this.emitAAR(aar), context: { status: 'off' } };
+    if (!changesSomething(aar)) return { decision: this.emitAAR(aar), context: { status: 'not_a_change' } };
+
+    const sealed = sealContext({ key: this.#context.key, parts });
+    let meta = sealed.meta ?? null;
+    let reason = sealed.reason;
+    let error;
+    if (meta) {
+      try { await this.#context.store.put(meta.ref, sealed.bundle); } catch (e) { meta = null; reason = 'store_failed'; error = String(e?.message ?? e); }
+    }
+    const stamped = { ...aar, ext: { ...(aar.ext ?? {}), decision_context: meta ?? { v: CONTEXT_VERSION, status: 'not_kept', reason } } };
+    const context = meta ? { status: 'kept', ref: meta.ref, sha256: meta.sha256 } : { status: 'not_kept', reason, ...(error ? { error } : {}) };
+    return { decision: this.emitAAR(stamped), context };
+  }
+
+  /**
+   * Delete a saved copy and record that it was deleted. The action's record is untouched and still verifies; it keeps the fingerprint.
+   * @param {string} ref
+   * @param {{ system: string, agent?: object, reason?: string, correlation?: object }} opts
+   */
+  async eraseContext(ref, { system, agent, reason, correlation } = {}) {
+    if (!this.#context) throw new Error('decision context is not turned on for this emitter');
+    const bundle = await this.#context.store.get(ref);
+    if (!bundle) throw new Error(`there is no saved copy for ${ref}`);
+    // built before anything is deleted, so a bad argument does not leave a deletion with no record of it
+    const record = buildAAR({
+      tenantId: this.tenantId, emitterId: this.emitterId, system, agent, correlation, eventType: 'ContextErasure',
+      action: { type: 'unknown', operation: 'context_erased' },
+      ext: { decision_context_erased: { v: CONTEXT_VERSION, ref, sha256: createHash('sha256').update(bundle).digest('hex'), ...(reason ? { reason: String(reason).slice(0, CONTEXT_LIMITS.reason) } : {}) } },
+    });
+    await this.#context.store.delete(ref);
+    return this.emitAAR(record);
   }
 
   /** Emit one OTel span carrying GenAI attributes. Returns the gate decision, or null if the span is not GenAI telemetry. */

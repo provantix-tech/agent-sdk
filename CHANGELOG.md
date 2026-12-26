@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+Backward-compatible addition. It is off unless you turn it on, so existing emitters need no code change.
+
+- **Decision context.** `new AgentEmitter({ ..., decisionContext: { key, store } })` and `await emitter.emitWithContext(aar, parts)` keep what the model was shown when it took an action that changes something. The text is encrypted on your side with your key and written to your storage; Provantix never receives it. The sealed record gets the SHA-256 of the encrypted copy and the list of sources (who each part came from, its name, its length), in `ext.decision_context`, so existing verifiers check it unchanged. An action that only reads keeps nothing. If saving the copy fails, or it is over the limits (200 parts, 1,000,000 characters), the action is still recorded and says the context was not kept.
+- **Erasure.** `emitter.eraseContext(ref, { system, agent, reason })` deletes a saved copy and records the deletion. The action's record is unchanged and still verifies.
+- **Checking.** `checkDecisionContext({ records, store, key })`, or `node node_modules/@provantix/agent-sdk/src/check-context.mjs <export> <saved copies> --key-file <file>`, reports each copy as matching, changed, missing, erased or unreadable.
+- New exports: `newContextKey`, `FileContextStore`, `openContext`, `checkDecisionContext`, `changesSomething`, `CONTEXT_SOURCES`, `CONTEXT_LIMITS`.
+
 ## 0.6.1
 
 Backward-compatible additions from the first outside integration. Existing emitters need no code change.
